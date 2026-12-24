@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -47,6 +48,30 @@ class DynamicHost
             string timestamp = DateTime.Now.ToString("HH:mm:ss.fff");
             Console.WriteLine("[" + timestamp + "] " + message);
         }
+    }
+
+    // "06:BF:B5:97:1F:CC" (veya '-' ayiracli) bicimindeki MAC argumanini ayristirir
+    static bool TryParseMac(string text)
+    {
+        string[] parts = text.Split(new char[] { ':', '-' });
+        if (parts.Length != 6)
+        {
+            return false;
+        }
+
+        byte[] bytes = new byte[6];
+        for (int i = 0; i < 6; i++)
+        {
+            if (parts[i].Length != 2 ||
+                !byte.TryParse(parts[i], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out bytes[i]))
+            {
+                return false;
+            }
+        }
+
+        clientMacBytes = bytes;
+        clientMacString = BitConverter.ToString(bytes).Replace("-", ":");
+        return true;
     }
 
     // Her acilista kriptografik olarak benzersiz 6 baytlik rastgele MAC adresi uretir
@@ -730,7 +755,7 @@ class DynamicHost
 
         if (currentIP == null)
         {
-            Console.WriteLine("IP adresi atanmadi.");
+            Console.WriteLine("0.0.0.0");
             return;
         }
 
@@ -765,23 +790,33 @@ class DynamicHost
 
     static void Main(string[] args)
     {
-        // Komut satiri argumani verildiyse DHCP sunucu IP'sini guncelle
-        if (args.Length > 0)
+        // Argumanlar opsiyoneldir, sirasi onemsizdir:
+        //   MAC adresi (06:BF:B5:97:1F:CC) -> istemcinin MAC'i
+        //   IPv4 adresi (127.0.0.2)        -> DHCP sunucu IP'si
+        bool macGiven = false;
+        for (int i = 0; i < args.Length; i++)
         {
             IPAddress parsedIP;
-            if (IPAddress.TryParse(args[0], out parsedIP) &&
+            if (TryParseMac(args[i]))
+            {
+                macGiven = true;
+            }
+            else if (IPAddress.TryParse(args[i], out parsedIP) &&
                 parsedIP.AddressFamily == AddressFamily.InterNetwork)
             {
                 serverIP = parsedIP.ToString();
             }
             else
             {
-                Console.WriteLine("Gecersiz DHCP sunucu IP adresi: " + args[0]);
+                Console.WriteLine("Gecersiz arguman (MAC veya IP bekleniyor): " + args[i]);
                 return;
             }
         }
 
-        GenerateRandomMac();
+        if (!macGiven)
+        {
+            GenerateRandomMac();   // MAC verilmediyse rastgele uret
+        }
 
         if (!InitializeUdpSocket())
         {
