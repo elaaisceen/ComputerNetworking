@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/DNSServer/" />
+  <Folder Name="/DNSServer/CSharp/">
+    <Project Path="DNSServer/CSharp/DNSServer.csproj" />
+  </Folder>
+  <Project Path="DHCPServer/DHCPServer.csproj" />
+  <Project Path="DynamicHost/DynamicHost.csproj" />
+  <Project Path="HTTPServer/HTTPServer.csproj" />
+  <Project Path="LoggerHost/LoggerHost.csproj" />
+  <Project Path="LogServer/LogServer.csproj" />
+  <Project Path="TELNETServer/TELNETServer.csproj" />
+</Solution>
