@@ -50,10 +50,28 @@ class DynamicHost
         }
     }
 
+    static bool IsHexDigit(char c)
+    {
+        return (c >= '0' && c <= '9') ||
+               (c >= 'a' && c <= 'f') ||
+               (c >= 'A' && c <= 'F');
+    }
+
     // "06:BF:B5:97:1F:CC" (veya '-' ayiracli) bicimindeki MAC argumanini ayristirir
     static bool TryParseMac(string text)
     {
-        string[] parts = text.Split(new char[] { ':', '-' });
+        if (string.IsNullOrEmpty(text) || text.Length != 17)
+        {
+            return false;
+        }
+
+        char sep = text[2];
+        if (sep != ':' && sep != '-')
+        {
+            return false;
+        }
+
+        string[] parts = text.Split(sep);
         if (parts.Length != 6)
         {
             return false;
@@ -63,6 +81,8 @@ class DynamicHost
         for (int i = 0; i < 6; i++)
         {
             if (parts[i].Length != 2 ||
+                !IsHexDigit(parts[i][0]) ||
+                !IsHexDigit(parts[i][1]) ||
                 !byte.TryParse(parts[i], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out bytes[i]))
             {
                 return false;
@@ -71,6 +91,40 @@ class DynamicHost
 
         clientMacBytes = bytes;
         clientMacString = BitConverter.ToString(bytes).Replace("-", ":");
+        return true;
+    }
+
+    // Dort oktetli gecerli bir IPv4 adresini ayristirir (kisa/ondalik bicimleri reddeder)
+    static bool TryParseIPv4(string text, out IPAddress parsedIP)
+    {
+        parsedIP = null;
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        string[] parts = text.Split('.');
+        if (parts.Length != 4)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            byte octet;
+            if (!byte.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out octet))
+            {
+                return false;
+            }
+        }
+
+        IPAddress addr;
+        if (!IPAddress.TryParse(text, out addr) || addr.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        parsedIP = addr;
         return true;
     }
 
@@ -794,21 +848,32 @@ class DynamicHost
         //   MAC adresi (06:BF:B5:97:1F:CC) -> istemcinin MAC'i
         //   IPv4 adresi (127.0.0.2)        -> DHCP sunucu IP'si
         bool macGiven = false;
+        bool ipGiven = false;
         for (int i = 0; i < args.Length; i++)
         {
             IPAddress parsedIP;
             if (TryParseMac(args[i]))
             {
+                if (macGiven)
+                {
+                    Console.WriteLine("HATA: Birden fazla MAC adresi argumani verildi: " + args[i]);
+                    return;
+                }
                 macGiven = true;
             }
-            else if (IPAddress.TryParse(args[i], out parsedIP) &&
-                parsedIP.AddressFamily == AddressFamily.InterNetwork)
+            else if (TryParseIPv4(args[i], out parsedIP))
             {
+                if (ipGiven)
+                {
+                    Console.WriteLine("HATA: Birden fazla IPv4 adresi argumani verildi: " + args[i]);
+                    return;
+                }
                 serverIP = parsedIP.ToString();
+                ipGiven = true;
             }
             else
             {
-                Console.WriteLine("Gecersiz arguman (MAC veya IP bekleniyor): " + args[i]);
+                Console.WriteLine("HATA: Gecersiz arguman (MAC veya IPv4 bekleniyor): " + args[i]);
                 return;
             }
         }
