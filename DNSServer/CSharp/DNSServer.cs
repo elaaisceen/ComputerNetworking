@@ -15,8 +15,7 @@ public class DNSServer
     private static readonly object ConsoleLock = new object();
     private static readonly object StopLock = new object();
     private static readonly StringBuilder Input = new StringBuilder();
-    private static readonly string ConfigPath = Path.Combine(
-        AppDomain.CurrentDomain.BaseDirectory, "DNSServer.conf");
+    private static readonly string ConfigPath = "DNSServer.conf";
     private static volatile Settings config;
     private static volatile bool running, debug;
     private static bool promptVisible;
