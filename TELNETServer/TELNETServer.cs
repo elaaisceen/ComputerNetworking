@@ -54,10 +54,25 @@ class TELNETServer
         }
     }
 
+    const int TELNET_SE   = 240; // Subnegotiation End
+    const int TELNET_SB   = 250; // Subnegotiation Begin
+    const int TELNET_WILL = 251;
+    const int TELNET_WONT = 252;
+    const int TELNET_DO   = 253;
+    const int TELNET_DONT = 254;
+    const int TELNET_IAC  = 255;
+
+    const int OPT_ECHO    = 1;   // RFC 857 ECHO
+
     static void Send(NetworkStream s, string m)
     {
         byte[] b = Encoding.ASCII.GetBytes(m);
         s.Write(b, 0, b.Length);
+    }
+
+    static void SendIac(NetworkStream s, int cmd, int opt)
+    {
+        s.Write(new byte[] { (byte)TELNET_IAC, (byte)cmd, (byte)opt }, 0, 3);
     }
 
     static void Client(TcpClient c)
@@ -67,52 +82,144 @@ class TELNETServer
         try
         {
             NetworkStream s = c.GetStream();
-            s.Write(new byte[] { 255, 251, 1, 255, 251, 3 }, 0, 6); // IAC WILL ECHO, WILL SGA
+            bool serverEcho = false;            // RFC 857: varsayılan yankı kapalı
+            bool[] wontSent = new bool[256];    // ECHO dışı DO <opt> için tekrarlı WONT önleme
+            bool[] dontSent = new bool[256];    // WILL <opt> için tekrarlı DONT önleme
+            bool lastWasCr = false;
+
             Send(s, ">");
             StringBuilder sb = new StringBuilder();
             int b;
             while ((b = s.ReadByte()) != -1)
             {
-                if (b == 255)                                   // IAC
+                if (b == TELNET_IAC)
                 {
                     int cmd = s.ReadByte();
-                    if (cmd >= 251 && cmd <= 254) s.ReadByte(); // WILL/WONT/DO/DONT + option
-                    else if (cmd == 250)                        // SB ... IAC SE
+                    if (cmd == -1) break;
+
+                    if (cmd == TELNET_IAC)
                     {
-                        int p = 0, x;
+                        // IAC IAC kaçış dizisi: komuta karıştırmadan temizle
+                        continue;
+                    }
+                    else if (cmd == TELNET_DO || cmd == TELNET_DONT || cmd == TELNET_WILL || cmd == TELNET_WONT)
+                    {
+                        int opt = s.ReadByte();
+                        if (opt == -1) break;
+
+                        if (cmd == TELNET_DO)
+                        {
+                            if (opt == OPT_ECHO)
+                            {
+                                if (!serverEcho)
+                                {
+                                    serverEcho = true;
+                                    SendIac(s, TELNET_WILL, OPT_ECHO);
+                                }
+                            }
+                            else if (!wontSent[opt])
+                            {
+                                wontSent[opt] = true;
+                                SendIac(s, TELNET_WONT, opt);
+                            }
+                        }
+                        else if (cmd == TELNET_DONT)
+                        {
+                            if (opt == OPT_ECHO)
+                            {
+                                if (serverEcho)
+                                {
+                                    serverEcho = false;
+                                    SendIac(s, TELNET_WONT, OPT_ECHO);
+                                }
+                            }
+                        }
+                        else if (cmd == TELNET_WILL)
+                        {
+                            if (!dontSent[opt])
+                            {
+                                dontSent[opt] = true;
+                                SendIac(s, TELNET_DONT, opt);
+                            }
+                        }
+                        // TELNET_WONT için yanıt gerekmez (tüm istemci seçenekleri zaten kapalı)
+                    }
+                    else if (cmd == TELNET_SB)
+                    {
+                        // IAC SB ... IAC SE alt müzakere bloğunu temizle (IAC IAC kaçışını gözeterek)
+                        bool inIac = false;
+                        int x;
                         while ((x = s.ReadByte()) != -1)
                         {
-                            if (p == 255 && x == 240) break;
-                            p = x;
+                            if (inIac)
+                            {
+                                if (x == TELNET_SE) break;
+                                inIac = false;
+                            }
+                            else if (x == TELNET_IAC)
+                            {
+                                inIac = true;
+                            }
                         }
+                        if (x == -1) break;
                     }
                     continue;
                 }
-                if (b == 13)                                    // Enter (CR)
+
+                if (b == 13 || b == 10)                         // Enter (CR veya tekil LF)
                 {
-                    Send(s, "\r\n");
+                    if (b == 10 && lastWasCr)
+                    {
+                        lastWasCr = false;                      // CR LF'nin LF kısmı
+                        continue;
+                    }
+                    lastWasCr = (b == 13);
+
+                    if (serverEcho) Send(s, "\r\n");
                     string line = sb.ToString().Trim();
                     sb.Length = 0;
                     Console.WriteLine("[{0}] TELNET ({1}): {2}", ip, remote, line);
                     string res = Run(line);
-                    if (res == null) { Send(s, "Bye\r\n"); break; }
+                    if (res == null)
+                    {
+                        Send(s, "Bye\r\n");
+                        if (b == 13 && s.DataAvailable) s.ReadByte();
+                        break;
+                    }
                     if (res != "") Send(s, res + "\r\n");
                     Send(s, ">");
                 }
-                else if (b == 8 || b == 127)                    // Backspace
+                else if (b == 0)
                 {
-                    if (sb.Length > 0) { sb.Length--; Send(s, "\b \b"); }
+                    lastWasCr = false;                          // NVT CR NUL ve NUL yok sayılır
+                }
+                else if (b == 8 || b == 127)                    // Backspace / DEL
+                {
+                    lastWasCr = false;
+                    if (sb.Length > 0)
+                    {
+                        sb.Length--;
+                        if (serverEcho) Send(s, "\b \b");
+                    }
                 }
                 else if (b >= 32 && b < 127)                    // yazdırılabilir karakter
                 {
+                    lastWasCr = false;
                     sb.Append((char)b);
-                    s.WriteByte((byte)b);                       // yankı (ECHO)
+                    if (serverEcho) s.WriteByte((byte)b);       // yalnızca serverEcho etkinse yankıla
                 }
-                // LF ve NUL yok sayılır
+                else
+                {
+                    lastWasCr = false;
+                }
             }
         }
         catch (IOException) { }
-        c.Close();
+        catch (SocketException) { }
+        finally
+        {
+            c.Close();
+        }
     }
 
     static void LoadConf(string path)
